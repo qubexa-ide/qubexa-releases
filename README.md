@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://github.com/qubexa-ide/qubexa"><img src="resources/readme/icon.png" width="128" alt="Qubexa IDE"></a>
+  <a href="https://github.com/qubexa-ide/qubexa-releases"><img src="resources/readme/icon.png" width="128" alt="Qubexa IDE"></a>
 </p>
 
 <h1 align="center">Qubexa IDE</h1>
@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/qubexa-ide/qubexa"><b>github.com/qubexa-ide/qubexa</b></a>
+  <a href="https://github.com/qubexa-ide/qubexa-releases"><b>github.com/qubexa-ide/qubexa-releases</b></a>
   &nbsp;·&nbsp;
   <a href="#quick-setup">Install</a>
   &nbsp;·&nbsp;
@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/qubexa-ide/qubexa"><img src="resources/readme/screenshot.webp" width="100%" alt="Qubexa IDE with a Cmd K edit in cart.ts: the old line in red, the new one in green, Accept and Reject above it, and the model picker in the chat panel."></a>
+  <a href="https://github.com/qubexa-ide/qubexa-releases"><img src="resources/readme/screenshot.webp" width="100%" alt="Qubexa IDE with a Cmd K edit in cart.ts: the old line in red, the new one in green, Accept and Reject above it, and the model picker in the chat panel."></a>
 </p>
 
 Qubexa IDE is a fork of [Code - OSS](https://github.com/microsoft/vscode) with an agent, Tab completion and inline editing built in. It is laid out the way Cursor is, so the habits carry over: Cmd+K edits in place, Cmd+L sends your selection to the agent, Tab finishes the line. Your VS Code extensions, themes and settings work as they always did.
@@ -125,6 +125,82 @@ Semantic codebase search needs an embedding model, set in **Settings > Indexing*
 
 The Status line under Indexing tells you why nothing is indexed, for example when no model was found or the server did not answer. Without an embedding model, search falls back to plain text matching. Files are only sent off your computer and local network after you allow it, and never from a folder in Restricted Mode.
 
+## Architecture
+
+Qubexa IDE is a fork of Code - OSS 1.143.1. The fork's own code sits beside the upstream tree: a built-in extension for the AI features, a small workbench contribution for the parts an extension cannot draw, and a Rust CLI. There is no Qubexa backend; requests go from your machine straight to the model provider, local server or installed agent CLI.
+
+```mermaid
+flowchart TB
+  subgraph ui["Webviews (React)"]
+    chat["Chat and agent panel"]
+    set["Settings panel"]
+    free["Free model start screen"]
+  end
+
+  subgraph ext["Extension host: extensions/qubexa"]
+    proto["shared/protocol.ts: webview messages"]
+    services["services.ts: registry, context, index, MCP, CLI"]
+    agent["agent: loop, modes, tools"]
+    prov["providers: Anthropic, OpenAI, Gemini, Ollama, LM Studio, custom"]
+    cli["cliAgents: Claude Code, Codex, Grok, Gemini CLI, OpenCode"]
+  end
+
+  subgraph core["Workbench core"]
+    cmdk["Cmd+K box and inline diff<br/>src/vs/workbench/contrib/qubexa"]
+    tray["Menu bar panel<br/>src/vs/code/electron-main"]
+  end
+
+  chat --> proto
+  set --> proto
+  free --> proto
+  proto --> services
+  services --> agent
+  services --> prov
+  services --> cli
+  cmdk <--> agent
+  tray --> agent
+  prov --> net["Model APIs and local servers"]
+  cli --> subs["Installed CLIs on your own subscription"]
+```
+
+The extension host and the webviews only talk through the messages in `src/shared/protocol.ts`; the workbench contribution calls back into the host through the `_Qubexa.*` commands. API keys stay in the OS keychain, and the index, settings and notices live under `~/.qubexa`.
+
+### Folder structure
+
+```
+extensions/qubexa/                   the AI extension: host, webviews and its own esbuild
+  src/agent/                         chat controller, agent loop, modes, tools
+  src/providers/                     model providers and the request and stream types
+  src/cliAgents/                     Claude Code, Codex, Grok, Gemini CLI, OpenCode adapters
+  src/connect/                       first run: local servers and API keys
+  src/context/                       @ mentions, rules, picked browser elements
+  src/indexing/                      codebase index and embedding backends
+  src/inline/ + src/tab/             Tab completion and Cmd+K parsers, no vscode import
+  src/edits/                         checkpoints and review
+  src/settings/                      settings panel, host side
+  src/mcp/ + src/scm/ + src/report/  MCP config, commit messages, Report a Problem
+  src/update/ + src/notices/         update check and the in-app notice feed
+  src/help/                          Help mode: manual, instant answers, in-app links
+  src/migrate/                       import from VS Code or Cursor
+  src/terminal/                      terminal Cmd+K
+  src/shared/ + src/services.ts      webview protocol and the service bag
+  webview/src/chat/                  chat and agent UI
+  webview/src/settings/              settings UI
+  webview/src/free/                  free model start screen
+  webview/src/common/                shared components, icons and styles
+src/vs/workbench/contrib/qubexa/     Cmd+K box and inline diff inside the editor
+src/vs/code/electron-main/           menu bar panel
+cli/                                 Rust CLI launcher (code-cli)
+copilot_shim/                        Rust shim for GitHub's Copilot CLI
+build/                               build scripts, Inno Setup and the deb/rpm templates
+resources/                           icons, appdata and the AppX manifest
+scripts/qubexa/                      packaging, end to end scenarios and release upload
+docs/qubexa/                         architecture, roadmap and the free provider list
+.github/workflows/                   release and updater tests
+```
+
+See [ARCHITECTURE.md](docs/qubexa/ARCHITECTURE.md) for the webview message flow, the diff model and the build, and [ROADMAP.md](docs/qubexa/ROADMAP.md) for work that is planned but not started.
+
 ## Development
 
 <details>
@@ -151,30 +227,6 @@ Package a macOS build with `./scripts/qubexa/package-mac.sh arm64`. End to end s
 
 </details>
 
-<details>
-<summary><b>Project layout</b></summary>
-<br>
-
-Qubexa IDE's own code is small and sits beside the upstream tree.
-
-```
-extensions/qubexa/               the AI extension
-  src/agent/                          chat, agent loop, modes, tools
-  src/providers/                      model providers
-  src/cliAgents/                      Claude Code, Codex, Grok, Gemini and OpenCode adapters
-  src/help/                           Help mode: manual, instant answers, in app links
-  src/tab/  src/inline/               Tab and Cmd+K
-  src/edits/                          review and checkpoints
-  src/context/  src/indexing/         @ mentions, rules, codebase index
-  webview/src/                        chat and settings interfaces
-src/vs/workbench/contrib/qubexa/  inline diff and the Cmd+K box
-src/vs/code/electron-main/            menu bar item
-```
-
-See [ARCHITECTURE.md](docs/qubexa/ARCHITECTURE.md) for how the pieces fit together.
-
-</details>
-
 ## Privacy
 
 There is no account and no server between you and your models: requests go from your computer straight to the provider, and API keys stay in your system keychain. Qubexa IDE sends nothing about you or your copy: no install count, no analytics and no crash reports. The only requests it makes are the ones you cause (your model, the update check on GitHub, the extension gallery when you open it) and the optional news feed, which nothing is sent back to. Report a Problem opens a prefilled GitHub issue in your browser, with only the app details it lists (version, system, model and mode, the error with home folders removed); you read it and submit it yourself. Never code, chats or keys.
@@ -189,18 +241,21 @@ The version in `extensions/qubexa/package.json` is the version of the app: the u
 
 ```
 cd extensions/qubexa
-npm version 0.1.12 --no-git-tag-version
+npm version 1.6.2 --no-git-tag-version
 cd ../..
-git commit -am "Version 0.1.12"
+git commit -am "Version 1.6.2"
 git push origin main
-git tag v0.1.12
-git push origin v0.1.12
+git tag v1.6.2
+git push origin v1.6.2
 ```
 
 Then run **Release build** in Actions with `tag` set to the new tag and `only` to the targets wanted: `windows-x64` for a quick one, `all` builds six and takes two hours or more. The job uploads to a **draft** release in [qubexa-releases](https://github.com/qubexa-ide/qubexa-releases), which needs the `RELEASES_TOKEN` secret, a fine-grained token with Contents: read and write on that repo. Publishing the draft is manual on purpose: the updater reads `/releases/latest`, so nothing reaches users until Publish is pressed.
 
 ## License
 
-[MIT](LICENSE.txt). Built on [Code - OSS](https://github.com/microsoft/vscode) by Microsoft, also MIT.
+[MIT](LICENSE.txt) © 2026 PT. Karya Langit Digital (Qubexa IDE).<br/>
+Built on [Code - OSS](https://github.com/microsoft/vscode) by Microsoft, also MIT.
 
-If you like Qubexa IDE, a star on [GitHub](https://github.com/qubexa-ide/qubexa) means a lot.
+The MIT license covers the code. The Qubexa IDE name and logo belong to PT. Karya Langit Digital, and Code - OSS, Visual Studio Code and GitHub Copilot are trademarks of Microsoft Corporation.
+
+If you like Qubexa IDE, a star on [GitHub](https://github.com/qubexa-ide/qubexa-releases) means a lot.
